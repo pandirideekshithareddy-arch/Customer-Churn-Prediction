@@ -1,414 +1,242 @@
-
-import streamlit as st
-import pandas as pd
 import joblib
-import os
+import pandas as pd
+import streamlit as st
 
-# Page configuration
-st.set_page_config(
-    page_title="Customer Churn Prediction",
-    page_icon="📊",
-    layout="wide"
-)
+import ui
+from charts import dashboard_charts
 
-# Load trained model
-model = joblib.load("models/churn_model.pkl")
-feature_columns = joblib.load("models/feature_columns.pkl")
+st.set_page_config(page_title="Customer Churn Intelligence", page_icon="📊", layout="wide")
+ui.load_styles()
 
-# Application title
-st.title("📊 AI-Based Customer Churn Prediction")
-st.subheader("Customer Retention and Risk Analysis System")
 
-st.write(
-    "Predict customer churn using Machine Learning "
-    "and identify customers who need retention support."
-)
+# ---------- Loading (cached, so files are read only once) ----------
+@st.cache_resource
+def load_model():
+    model = joblib.load("models/churn_model.pkl")
+    feature_columns = joblib.load("models/feature_columns.pkl")
+    return model, feature_columns
 
-# Sidebar navigation
-st.sidebar.title("Navigation")
 
-page = st.sidebar.radio(
-    "Select Page",
-    ["Dashboard", "Churn Prediction", "Customer Risk Analysis", "About Project"]
-)
+@st.cache_data
+def load_data():
+    return pd.read_csv("dataset/Telco-Customer-Churn.csv")
 
-# Dashboard page
 
-if page == "Dashboard":
+def get_risk(probability):
+    if probability >= 70:
+        return "High"
+    elif probability >= 40:
+        return "Medium"
+    return "Low"
 
-    st.header("📊 Customer Analytics Dashboard")
 
-    # Load customer dataset
-    df = pd.read_csv("dataset/Telco-Customer-Churn.csv")
+# ---------- Page 1: Dashboard ----------
+def dashboard_page():
+    df = load_data()
+    total = len(df)
+    churned = (df["Churn"] == "Yes").sum()
+    retained = (df["Churn"] == "No").sum()
 
-    # Calculate statistics
-    total_customers = len(df)
-    churned_customers = (df["Churn"] == "Yes").sum()
-    retained_customers = (df["Churn"] == "No").sum()
+    ui.cards([
+        ("👥", "Total Customers", f"{total:,}", ui.BLUE),
+        ("📉", "Churned Customers", f"{churned:,}", ui.RED),
+        ("🤝", "Retained Customers", f"{retained:,}", ui.GREEN),
+        ("📊", "Churn Rate", f"{churned / total * 100:.2f}%", ui.PURPLE),
+    ])
+    dashboard_charts(df)
+    st.info("Use the Churn Prediction page to analyze individual customers.")
 
-    churn_rate = (churned_customers / total_customers) * 100
 
-    # Display metrics
-    col1, col2, col3, col4 = st.columns(4)
+# ---------- Page 2: Prediction ----------
+def customer_form():
+    """Draw the input form and return the customer's details."""
+    yes_no = ["Yes", "No"]
+    profile, services, billing = st.columns(3)
 
-    col1.metric("Total Customers", total_customers)
-    col2.metric("Churned Customers", churned_customers)
-    col3.metric("Retained Customers", retained_customers)
-    col4.metric("Churn Rate", f"{churn_rate:.2f}%")
-
-    st.divider()
-
-    # Customer distribution
-    st.subheader("Customer Churn Distribution")
-    churn_data = (
-        df["Churn"]
-        .value_counts()
-        .rename_axis("Churn Status")
-        .reset_index(name="Customers")
-    )
-
-    st.bar_chart(
-        churn_data,
-        x="Churn Status",
-        y="Customers"
-    )
-    # Contract analysis
-    st.subheader("Churn by Contract Type")
-
-    contract_data = pd.crosstab(
-        df["Contract"],
-        df["Churn"]
-    )
-
-    st.bar_chart(contract_data)
-
-    # Monthly charges analysis
-    st.subheader("Average Monthly Charges")
-
-    monthly_data = df.groupby("Churn")[
-        "MonthlyCharges"
-    ].mean()
-
-    st.bar_chart(monthly_data)
-    st.subheader("📈 Customer Churn Rate")
-
-    churn_rate_data = df["Churn"].value_counts(
-        normalize=True
-    ) * 100
-
-    st.bar_chart(churn_rate_data)
-
-    st.write(
-        "This chart displays the percentage of customers "
-        "who left and customers who stayed."
-    )
-    st.success("Customer analytics loaded successfully!")
-
-    st.header("Customer Churn Dashboard")
-
-    col1, col2, col3, col4 = st.columns(4)
-
-    col1.metric("Total Customers", total_customers)
-
-    col2.metric("Churned Customers", churned_customers)
-
-    col3.metric("Retained Customers", retained_customers)
-
-    col4.metric("Churn Rate", f"{churn_rate:.2f}%")
-
-    st.info(
-        "Use the Churn Prediction page to analyze individual customers."
-    )
-
-# Prediction page
-elif page == "Churn Prediction":
-
-    st.header("Enter Customer Details")
-
-    col1, col2 = st.columns(2)
-
-    with col1:
-
+    with profile.container(border=True):
+        st.subheader("👤 Profile")
         gender = st.selectbox("Gender", ["Female", "Male"])
+        senior = st.selectbox("Senior Citizen", [0, 1],
+                              format_func=lambda v: "Yes" if v == 1 else "No")
+        partner = st.selectbox("Partner", yes_no)
+        dependents = st.selectbox("Dependents", yes_no)
+        tenure = st.slider("Tenure (Months)", 0, 72, 12)
 
-        senior = st.selectbox(
-            "Senior Citizen", [0, 1]
-        )
+    with services.container(border=True):
+        st.subheader("📡 Services")
+        phone = st.selectbox("Phone Service", yes_no)
+        if phone == "Yes":
+            multiple = st.selectbox("Multiple Lines", ["No", "Yes"])
+        else:
+            multiple = st.selectbox("Multiple Lines", ["No phone service"], disabled=True)
+        internet = st.selectbox("Internet Service", ["DSL", "Fiber optic", "No"])
 
-        partner = st.selectbox(
-            "Partner", ["Yes", "No"]
-        )
+        def internet_option(label):
+            # Without internet, the only valid answer is "No internet service"
+            if internet == "No":
+                return st.selectbox(label, ["No internet service"], disabled=True)
+            return st.selectbox(label, yes_no)
 
-        dependents = st.selectbox(
-            "Dependents", ["Yes", "No"]
-        )
+        security = internet_option("Online Security")
+        backup = internet_option("Online Backup")
+        protection = internet_option("Device Protection")
+        support = internet_option("Tech Support")
+        tv = internet_option("Streaming TV")
+        movies = internet_option("Streaming Movies")
 
-        tenure = st.slider(
-            "Tenure (Months)", 0, 72, 12
-        )
+    with billing.container(border=True):
+        st.subheader("💳 Billing")
+        contract = st.selectbox("Contract", ["Month-to-month", "One year", "Two year"])
+        paperless = st.selectbox("Paperless Billing", yes_no)
+        payment = st.selectbox("Payment Method", [
+            "Electronic check", "Mailed check",
+            "Bank transfer (automatic)", "Credit card (automatic)"])
+        monthly = st.number_input("Monthly Charges", min_value=0.0, value=70.0)
+        total = st.number_input("Total Charges", min_value=0.0, value=840.0)
 
-        phone = st.selectbox(
-            "Phone Service", ["Yes", "No"]
-        )
+    return {
+        "gender": gender, "SeniorCitizen": senior, "Partner": partner,
+        "Dependents": dependents, "tenure": tenure, "PhoneService": phone,
+        "MultipleLines": multiple, "InternetService": internet,
+        "OnlineSecurity": security, "OnlineBackup": backup,
+        "DeviceProtection": protection, "TechSupport": support,
+        "StreamingTV": tv, "StreamingMovies": movies, "Contract": contract,
+        "PaperlessBilling": paperless, "PaymentMethod": payment,
+        "MonthlyCharges": monthly, "TotalCharges": total,
+    }
 
-        multiple = st.selectbox(
-            "Multiple Lines", ["No", "Yes", "No phone service"]
-        )
 
-        internet = st.selectbox(
-            "Internet Service",
-            ["DSL", "Fiber optic", "No"]
-        )
+def get_suggestions(details, probability):
+    """Rule-based retention ideas. Returns a list of (icon, text)."""
+    if probability < 40:
+        return [("🎁", "Provide loyalty rewards."),
+                ("😊", "Maintain good customer service."),
+                ("⬆️", "Offer suitable upgrades.")]
 
-        security = st.selectbox(
-            "Online Security", ["Yes", "No", "No internet service"]
-        )
+    suggestions = []
+    if details["Contract"] == "Month-to-month":
+        suggestions.append(("📝", "Offer a one-year contract discount."))
+    if details["MonthlyCharges"] > 70:
+        suggestions.append(("💰", "Provide a special discount."))
+    if details["OnlineSecurity"] == "No":
+        suggestions.append(("🔒", "Offer online security services."))
+    if details["TechSupport"] == "No":
+        suggestions.append(("🛠️", "Provide a free technical support trial."))
 
-        backup = st.selectbox(
-            "Online Backup", ["Yes", "No", "No internet service"]
-        )
+    if probability >= 70:
+        suggestions.append(("📞", "Contact the customer personally."))
+        suggestions.append(("📦", "Suggest a better subscription plan."))
+    else:
+        suggestions.append(("✉️", "Send personalized offers."))
+        suggestions.append(("🎧", "Improve customer support."))
+    return suggestions
 
-    with col2:
 
-        protection = st.selectbox(
-            "Device Protection", ["Yes", "No", "No internet service"]
-        )
+def prediction_page(model, feature_columns):
+    st.header("Enter Customer Details")
+    details = customer_form()
 
-        support = st.selectbox(
-            "Tech Support", ["Yes", "No", "No internet service"]
-        )
-
-        tv = st.selectbox(
-            "Streaming TV", ["Yes", "No", "No internet service"]
-        )
-
-        movies = st.selectbox(
-            "Streaming Movies", ["Yes", "No", "No internet service"]
-        )
-
-        contract = st.selectbox(
-            "Contract",
-            ["Month-to-month", "One year", "Two year"]
-        )
-
-        paperless = st.selectbox(
-            "Paperless Billing", ["Yes", "No"]
-        )
-
-        payment = st.selectbox(
-            "Payment Method",
-            [
-                "Electronic check",
-                "Mailed check",
-                "Bank transfer (automatic)",
-                "Credit card (automatic)"
-            ]
-        )
-
-        monthly = st.number_input(
-            "Monthly Charges", min_value=0.0, value=70.0
-        )
-
-        total = st.number_input(
-            "Total Charges", min_value=0.0, value=840.0
-        )
-
-    if st.button("Predict Customer Churn"):
-
-        # Prepare customer input
-        customer = pd.DataFrame([{
-            "gender": gender,
-            "SeniorCitizen": senior,
-            "Partner": partner,
-            "Dependents": dependents,
-            "tenure": tenure,
-            "PhoneService": phone,
-            "MultipleLines": multiple,
-            "InternetService": internet,
-            "OnlineSecurity": security,
-            "OnlineBackup": backup,
-            "DeviceProtection": protection,
-            "TechSupport": support,
-            "StreamingTV": tv,
-            "StreamingMovies": movies,
-            "Contract": contract,
-            "PaperlessBilling": paperless,
-            "PaymentMethod": payment,
-            "MonthlyCharges": monthly,
-            "TotalCharges": total
-        }])
-
-        # Convert categorical values
-        customer_details = customer.copy()
-        customer = pd.get_dummies(
-            customer)
-
-        # Match training columns
-        customer = customer.reindex(
-            columns=feature_columns,
-            fill_value=0
-        )
-
-        # Prediction
+    if st.button("✨ Predict Customer Churn", width="stretch"):
+        # Same preparation and prediction as before
+        customer = pd.get_dummies(pd.DataFrame([details]))
+        customer = customer.reindex(columns=feature_columns, fill_value=0)
         prediction = model.predict(customer)[0]
-
         probability = model.predict_proba(customer)[0][1] * 100
-
-        st.divider()
+        risk = get_risk(probability)
 
         st.header("Prediction Result")
-
-        st.metric(
-            "Customer Churn Probability",
-            f"{probability:.2f}%"
-        )
-
-        if prediction == 1:
-
-            st.error("⚠️ Customer is likely to leave!")
-            st.subheader("💡 Customer Retention Suggestions")
-
-        suggestions = []
-        if customer_details["Contract"].iloc[0] == "Month-to-month":
-            suggestions.append("Offer a one-year contract discount.")
-
-        if customer_details["MonthlyCharges"].iloc[0] > 70:
-            suggestions.append("Provide a special discount.")
-
-        if customer_details["OnlineSecurity"].iloc[0] == "No":
-            suggestions.append("Offer online security services.")
-
-        if customer_details["TechSupport"].iloc[0] == "No":
-            suggestions.append("Provide a free technical support trial.")
-        for suggestion in suggestions:
-            st.write("✅", suggestion)
-
-            if probability >= 70:
-                st.warning("High Churn Risk")
-                st.write("Recommended actions:")
-                st.write("- Offer a special discount.")
-                st.write("- Contact the customer personally.")
-                st.write("- Provide a better subscription plan.")
-
+        left, right = st.columns([1, 1])
+        with left:
+            ui.gauge(probability, risk)
+        with right:
+            if prediction == 1:
+                st.error("⚠️ Customer is likely to leave!")
             else:
-                st.warning("Potential Churn Risk")
-                st.write("Recommended actions:")
-                st.write("- Provide personalized offers.")
-                st.write("- Improve customer support.")
+                st.success("✅ Customer is likely to stay!")
+            st.write("**Risk levels:** 🟢 Low: below 40% · "
+                     "🟡 Medium: 40% to below 70% · 🔴 High: 70% or more")
 
-        else:
+        st.subheader("💡 Customer Retention Suggestions")
+        ui.recommendation_cards(get_suggestions(details, probability), ui.RISK_COLORS[risk])
 
-            st.success("✅ Customer is likely to stay!")
 
-            st.write("Recommended actions:")
-            st.write("- Provide loyalty rewards.")
-            st.write("- Maintain good customer service.")
-            st.write("- Offer suitable upgrades.")
+# ---------- Page 3: Risk analysis ----------
+def risk_page(model, feature_columns):
+    st.header("Customer Risk Analysis")
 
-elif page == "Customer Risk Analysis":
-    st.header("⚠️ Customer Risk Analysis")
-
-    df = pd.read_csv("dataset/Telco-Customer-Churn.csv")
-
-    df["TotalCharges"] = pd.to_numeric(
-        df["TotalCharges"], errors="coerce"
-    )
+    df = load_data().copy()
+    df["TotalCharges"] = pd.to_numeric(df["TotalCharges"], errors="coerce")
     df = df.dropna().copy()
 
-    customer_ids = df["customerID"]
-
-    customer_data = df.drop(
-        columns=["customerID", "Churn"]
-    )
-
-    customer_data = pd.get_dummies(
-        customer_data, drop_first=True
-    )
-
-    customer_data = customer_data.reindex(
-        columns=feature_columns, fill_value=0
-    )
-
+    customer_data = df.drop(columns=["customerID", "Churn"])
+    customer_data = pd.get_dummies(customer_data, drop_first=True)
+    customer_data = customer_data.reindex(columns=feature_columns, fill_value=0)
     probabilities = model.predict_proba(customer_data)[:, 1]
 
     results = pd.DataFrame({
-        "Customer ID": customer_ids,
-        "Churn Probability (%)": (probabilities * 100).round(2)
+        "Customer ID": df["customerID"],
+        "Churn Probability (%)": (probabilities * 100).round(2),
     })
+    results["Risk Level"] = results["Churn Probability (%)"].apply(get_risk)
 
-    def get_risk(probability):
-        if probability >= 70:
-            return "High"
-        elif probability >= 40:
-            return "Medium"
-        else:
-            return "Low"
-
-    results["Risk Level"] = results[
-        "Churn Probability (%)"
-    ].apply(get_risk)
-
-    st.subheader("Customer Risk Overview")
-
-    high = (results["Risk Level"] == "High").sum()
-    medium = (results["Risk Level"] == "Medium").sum()
-    low = (results["Risk Level"] == "Low").sum()
-
-    col1, col2, col3 = st.columns(3)
-
-    col1.metric("🔴 High Risk", high)
-    col2.metric("🟡 Medium Risk", medium)
-    col3.metric("🟢 Low Risk", low)
-
-    st.divider()
+    counts = results["Risk Level"].value_counts()
+    ui.cards([
+        ("🔴", "High Risk", f"{counts.get('High', 0):,}", ui.RED),
+        ("🟡", "Medium Risk", f"{counts.get('Medium', 0):,}", ui.AMBER),
+        ("🟢", "Low Risk", f"{counts.get('Low', 0):,}", ui.GREEN),
+    ])
+    st.caption("Scores cover the whole dataset, including customers who already left "
+               "and records used to train the model.")
 
     st.subheader("Customer Risk Details")
+    selected = st.selectbox("Filter by Risk Level", ["All", "High", "Medium", "Low"])
+    filtered = results if selected == "All" else results[results["Risk Level"] == selected]
 
-    selected_risk = st.selectbox(
-        "Filter by Risk Level",
-        ["All", "High", "Medium", "Low"]
+    st.dataframe(
+        filtered, width="stretch", hide_index=True,
+        column_config={"Churn Probability (%)": st.column_config.ProgressColumn(
+            min_value=0, max_value=100, format="%.2f%%")},
     )
+    st.download_button("📥 Download Risk Report",
+                       data=filtered.to_csv(index=False).encode("utf-8"),
+                       file_name="customer_risk_report.csv", mime="text/csv")
 
-    if selected_risk != "All":
-        filtered_results = results[
-            results["Risk Level"] == selected_risk
-        ]
-    else:
-        filtered_results = results
 
-    st.dataframe(filtered_results, use_container_width=True)
-
-    csv = filtered_results.to_csv(index=False).encode("utf-8")
-
-    st.download_button(
-        "📥 Download Risk Report",
-        data=csv,
-        file_name="customer_risk_report.csv",
-        mime="text/csv"
-    )
-
-# About page
-elif page == "About Project":
-
+# ---------- Page 4: About ----------
+def about_page():
     st.header("About Our Project")
+    st.write("AI-Based Customer Churn Prediction and Retention System uses Machine "
+             "Learning to identify customers who may stop using a company's services.")
+    ui.cards([
+        ("🌲", "Algorithm", "Random Forest", ui.PURPLE),
+        ("🎯", "Objective", "Retention", ui.CYAN),
+    ])
+    st.write("**Technologies:** Python, Pandas, NumPy, Scikit-learn, Streamlit, Plotly, Joblib")
+    st.write("**Goal:** Predict customer churn and recommend retention strategies.")
 
-    st.write("""
-    AI-Based Customer Churn Prediction and Retention System
-    uses Machine Learning to identify customers who may
-    stop using a company's services.
 
-    Machine Learning Algorithm: Random Forest Classifier
+# ---------- Sidebar and navigation ----------
+PAGES = {
+    "Dashboard": ":material/dashboard:",
+    "Churn Prediction": ":material/online_prediction:",
+    "Customer Risk Analysis": ":material/warning:",
+    "About Project": ":material/info:",
+}
 
-    Technologies:
-    - Python
-    - Pandas
-    - Scikit-learn
-    - Streamlit
-    - Joblib
-
-    Objective:
-    Predict customer churn and recommend retention strategies.
-    """)
-
-st.sidebar.markdown("---")
+st.sidebar.title("📊 Churn Intelligence")
+page = st.sidebar.radio("Navigation", list(PAGES),
+                        format_func=lambda name: f"{PAGES[name]} {name}")
+st.sidebar.divider()
 st.sidebar.caption("AI Customer Retention System | Python ML Project")
+
+ui.header()
+model, feature_columns = load_model()
+
+if page == "Dashboard":
+    dashboard_page()
+elif page == "Churn Prediction":
+    prediction_page(model, feature_columns)
+elif page == "Customer Risk Analysis":
+    risk_page(model, feature_columns)
+else:
+    about_page()
